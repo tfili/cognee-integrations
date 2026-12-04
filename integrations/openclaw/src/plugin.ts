@@ -721,15 +721,33 @@ const memoryCogneePlugin = {
       return syncFilesScoped(client, files, files, scopedIndexes, cfg, logger, undefined, ["company", "user"]);
     }
 
+    // Resolve the full roster of configured agents from OpenClaw config,
+    // preferring the current `agents.entries` (keyed object) schema and
+    // falling back to the legacy `agents.list` (array) schema only when
+    // entries is absent. Mirrors how OpenClaw's own core resolves agent ids
+    // (entries first, list as compat-only) — see
+    // openclaw/dist/config-jN8v4qOP.mjs: `appConfig?.agents?.entries ? ... : appConfig?.agents?.list`.
+    function resolveConfiguredAgents(config: unknown): Array<{ id: string; workspace?: string }> {
+      const agents = (config as { agents?: unknown } | undefined)?.agents as
+        | { entries?: Record<string, { workspace?: string }>; list?: Array<{ id: string; workspace?: string }> }
+        | undefined;
+      const entries = agents?.entries;
+      if (entries && typeof entries === "object" && !Array.isArray(entries)) {
+        return Object.entries(entries).map(([id, entry]) => ({ id, workspace: entry?.workspace }));
+      }
+      const list = agents?.list;
+      return Array.isArray(list) ? list : [];
+    }
+
     // Seed every configured agent's files from its own workspace (startup/CLI).
     async function seedAllAgents(
       defaultWorkspace: string,
       logger: { info?: (msg: string) => void; warn?: (msg: string) => void },
     ): Promise<void> {
       const config = api.runtime?.config?.current?.();
-      const list = config?.agents?.list as Array<{ id: string; workspace?: string }> | undefined;
+      const list = resolveConfiguredAgents(config);
       const defWs = expandHome(config?.agents?.defaults?.workspace) || defaultWorkspace;
-      const agents = Array.isArray(list) && list.length > 0
+      const agents = list.length > 0
         ? list
         : [{ id: cfg.agentId, workspace: defWs }];
       for (const a of agents) {
@@ -754,8 +772,7 @@ const memoryCogneePlugin = {
       const target = normalizeAgentId(rawAgentId, cfg);
       try {
         const config = api.runtime?.config?.current?.();
-        const list = config?.agents?.list as Array<{ id: string; workspace?: string }> | undefined;
-        const match = list?.find((a) => normalizeAgentId(a.id, cfg) === target);
+        const match = resolveConfiguredAgents(config).find((a) => normalizeAgentId(a.id, cfg) === target);
         return expandHome(match?.workspace) || expandHome(config?.agents?.defaults?.workspace) || resolvedWorkspaceDir;
       } catch {
         return resolvedWorkspaceDir;
@@ -962,8 +979,7 @@ const memoryCogneePlugin = {
             if (opts.agent) {
               // Resolve this agent's workspace from config; fall back to cwd.
               const config = api.runtime?.config?.current?.();
-              const list = config?.agents?.list as Array<{ id: string; workspace?: string }> | undefined;
-              const match = list?.find((a) => normalizeAgentId(a.id, cfg) === normalizeAgentId(opts.agent, cfg));
+              const match = resolveConfiguredAgents(config).find((a) => normalizeAgentId(a.id, cfg) === normalizeAgentId(opts.agent, cfg));
               const ws = expandHome(match?.workspace) || cliWorkspaceDir;
               const r = await syncAgentScope(ws, opts.agent, ctx.logger);
               console.log(`Sync complete [agent=${normalizeAgentId(opts.agent, cfg)}]: ${r.added} added, ${r.updated} updated, ${r.deleted} deleted, ${r.skipped} unchanged, ${r.errors} errors`);
@@ -1028,9 +1044,8 @@ const memoryCogneePlugin = {
             if (perAgentMemory) {
               agentIndexes = await loadAgentSyncIndexes();
               const config = api.runtime?.config?.current?.();
-              const list = config?.agents?.list as Array<{ id: string; workspace?: string }> | undefined;
               const agentKeys = new Set<string>(Object.keys(agentIndexes));
-              for (const a of list ?? []) agentKeys.add(normalizeAgentId(a.id, cfg));
+              for (const a of resolveConfiguredAgents(config)) agentKeys.add(normalizeAgentId(a.id, cfg));
               if (agentKeys.size === 0) agentKeys.add(normalizeAgentId(undefined, cfg));
               for (const agentId of agentKeys) {
                 const idx = agentIndexes[agentId] ?? { entries: {} };
